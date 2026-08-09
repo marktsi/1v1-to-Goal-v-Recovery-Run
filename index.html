@@ -92,12 +92,26 @@
   .cone {
     position: absolute;
     width: 0; height: 0;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-bottom: 10px solid #FFD700;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 8px solid #FFD700;
     z-index: 8;
     pointer-events: none;
     filter: drop-shadow(0 0 3px rgba(255,215,0,0.7));
+  }
+
+  /* Flashing coach cue on the field, below the players */
+  .field-cue {
+    position: absolute; left: 50px; width: 260px; top: 250px;
+    text-align: center; pointer-events: none; z-index: 18;
+    font-family: 'Barlow Condensed', sans-serif; font-size: 15px; font-weight: 900;
+    letter-spacing: 2px; text-transform: uppercase; color: #fff;
+    text-shadow: 0 0 10px rgba(0,0,0,0.85), 0 0 4px rgba(0,0,0,0.9);
+  }
+  .field-cue.flash { animation: cueFlash 0.6s ease-in-out 3; }
+  @keyframes cueFlash {
+    0%,100% { opacity: 1; }
+    50%     { opacity: 0.15; }
   }
 
   /* Goal flash */
@@ -116,6 +130,23 @@
     text-shadow: 0 0 24px rgba(198,29,35,0.9); pointer-events: none; white-space: nowrap;
   }
   .goal-text.show { opacity: 1; }
+
+  /* Save flash — keeper stops the shot */
+  .save-flash {
+    position: absolute; top: 40px; left: 50px; width: 260px; height: 420px;
+    background: rgba(26,110,181,0.12); border: 2px solid #1a6eb5;
+    pointer-events: none; opacity: 0; transition: opacity 0.3s; z-index: 5; border-radius: 2px;
+  }
+  .save-flash.show { opacity: 1; }
+
+  .save-text {
+    position: absolute; top: 47%; left: 50%; transform: translate(-50%,-50%);
+    font-family: 'Barlow Condensed', sans-serif; font-size: 40px; font-weight: 900;
+    color: #1a6eb5; letter-spacing: 4px; text-transform: uppercase;
+    opacity: 0; transition: opacity 0.3s; z-index: 30;
+    text-shadow: 0 0 24px rgba(26,110,181,0.9); pointer-events: none; white-space: nowrap;
+  }
+  .save-text.show { opacity: 1; }
 
   /* Arrow layer */
   .arrows-svg {
@@ -168,7 +199,7 @@
   <p>1v1 Finishing / Defensive Recovery</p>
 </div>
 
-<div class="phase-label" id="phaseLabel">Phase 1 — Set Up</div>
+<div class="phase-label" id="phaseLabel">Set Up</div>
 
 <div class="scene">
   <div class="field">
@@ -179,8 +210,13 @@
     <div class="goal-top"></div>
   </div>
 
+  <div class="field-cue" id="fieldCue"></div>
+
   <div class="goal-flash" id="goalFlash"></div>
   <div class="goal-text"  id="goalText">GOAL!</div>
+
+  <div class="save-flash" id="saveFlash"></div>
+  <div class="save-text"  id="saveText">SAVED!</div>
 
   <svg class="arrows-svg" id="svgArrows" viewBox="0 0 360 530">
     <defs>
@@ -217,6 +253,11 @@ function p(px,py){ return [FL+px/100*FW-12, FT+py/100*FH-12]; }
 function b(px,py){ return [FL+px/100*FW-6.5, FT+py/100*FH-6.5]; }
 function ctr(pos){ return [pos[0]+12, pos[1]+12]; }
 
+// Ball sitting in FRONT of a player (goal side = up the screen), just touching.
+// Player r=12px, ball r=6.5px → centre-to-centre 18.5px ≈ 4.4% of FH.
+const BALL_LEAD = 4.4;
+function bf(px,py){ return b(px, py-BALL_LEAD); }
+
 // ── Goal at TOP — GK in top goal ─────────────────────────────────────
 const GK_POS = p(50, 4);
 
@@ -228,12 +269,15 @@ const XS = [28, 43, 58, 73];
 // Penalty box bottom edge: 58px from field top = 13.8% of FH.
 // Next stripe boundary past penalty box: 84px = 20% of FH.
 // That boundary is the "top edge of the next dark stripe outside the box."
-const Y_ATT  = 20;   // blue front cone  — top edge of first dark stripe outside box
-const Y_DEF  = 27;   // red back cone    — ~1 yard behind blue
-const Y_RUN  = 8;    // mid-dribble (approaching box)
-const Y_CHAS = 13;   // defender chasing
-const Y_SHOT = 3;    // blue shooting position (inside box)
-const Y_STOP = 8;    // red stopped at box edge
+// Cones mark the start positions; players stand one step BEHIND their cone
+// so the yellow cones stay clearly visible.
+const Y_ATT_CONE = 20;   // blue front cone — top edge of first dark stripe outside box
+const Y_DEF_CONE = 32;   // red recovery cone — behind the blue cone
+
+const Y_ATT  = 27;   // blue attacker, standing behind the front cone
+const Y_DEF  = 37;   // red defender, standing behind the recovery cone
+const Y_RUN  = 15;   // mid-dribble (approaching box)
+const Y_CHAS = 20;   // defender chasing
 
 // ── Arrow helpers ──────────────────────────────────────────────────────
 function setArrows(bFrom, bTo, rFrom, rTo){
@@ -251,72 +295,138 @@ function clearArrows(){
 // Pair 1 = index 0,  Pair 3 = index 2
 const phases = [
   {
-    label:"Phase 1 — Set Up",
-    desc:"Blue attackers at front cones — top edge of first dark stripe outside the penalty box. Red defenders 1 yard behind. Each attacker starts with their own ball.",
+    label:"Set Up",
+    cue:"Set up — 4 pairs",
+    desc:"Blue attackers behind the front cones — top edge of first dark stripe outside the penalty box. Red defenders behind the recovery cones. Each attacker starts with their own ball.",
     showGoal:false, showArrows:false,
     blue: [p(XS[0],Y_ATT), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_DEF), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_ATT), b(XS[1],Y_ATT), b(XS[2],Y_ATT), b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 2 — Coach Calls #1",
+    label:"Coach Calls #1",
+    cue:"Coach calls 1",
     desc:"Coach calls pair #1. Blue 1 drives toward goal — Red 1 chases from the recovery cone, staying touch tight. Pairs 2, 3, 4 hold position.",
     showGoal:false, showArrows:true,
     arrowFn:()=>setArrows(p(XS[0],Y_ATT),p(XS[0],Y_RUN), p(XS[0],Y_DEF),p(XS[0],Y_CHAS)),
     blue: [p(XS[0],Y_RUN),  p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_CHAS), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_RUN),  b(XS[1],Y_ATT), b(XS[2],Y_ATT), b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_RUN), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 3 — #1 Scores!",
+    label:"#1 Scores!",
+    cue:"1 finishes",
     desc:"Blue 1 shoots from distance. Ball beats the goalkeeper — goal!",
     showGoal:true, showArrows:false,
     blue: [p(XS[0],Y_RUN),  p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_CHAS), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_DEF)],
-    balls:[b(50,0),          b(XS[1],Y_ATT), b(XS[2],Y_ATT), b(XS[3],Y_ATT)]
+    balls:[b(42,0),         bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 4 — Pair #1 Swaps",
+    label:"Pair #1 Swaps",
+    cue:"Pair 1 swaps",
     desc:"Blue 1 and Red 1 return and swap cones. Blue 1 goes to the recovery cone; Red 1 takes the front cone — now the attacker with the ball.",
     showGoal:false, showArrows:true,
     arrowFn:()=>setArrows(p(XS[0],Y_RUN),p(XS[0],Y_DEF), p(XS[0],Y_CHAS),p(XS[0],Y_ATT)),
     blue: [p(XS[0],Y_DEF), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_ATT), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_ATT), b(XS[1],Y_ATT), b(XS[2],Y_ATT), b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 5 — Coach Calls #3",
+    label:"Coach Calls #3",
+    cue:"Coach calls 3",
     desc:"Coach calls pair #3. Pair 1 has swapped — Red 1 holds the front cone with the ball. Blue 3 and Red 3 ready to go.",
     showGoal:false, showArrows:false,
     blue: [p(XS[0],Y_DEF), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_ATT), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_ATT), b(XS[1],Y_ATT), b(XS[2],Y_ATT), b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 6 — #3 Attacks",
+    label:"#3 Attacks",
+    cue:"3 drives at goal",
     desc:"Blue 3 drives toward goal — Red 3 chases from the recovery cone, staying touch tight. Other pairs hold position.",
     showGoal:false, showArrows:true,
     arrowFn:()=>setArrows(p(XS[2],Y_ATT),p(XS[2],Y_RUN), p(XS[2],Y_DEF),p(XS[2],Y_CHAS)),
     blue: [p(XS[0],Y_DEF), p(XS[1],Y_ATT), p(XS[2],Y_RUN),  p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_ATT), p(XS[1],Y_DEF), p(XS[2],Y_CHAS), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_ATT), b(XS[1],Y_ATT), b(XS[2],Y_RUN),  b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_RUN), bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 7 — #3 Scores!",
+    label:"#3 Scores!",
+    cue:"3 finishes",
     desc:"Blue 3 shoots from distance. Ball beats the goalkeeper — goal!",
     showGoal:true, showArrows:false,
     blue: [p(XS[0],Y_DEF), p(XS[1],Y_ATT), p(XS[2],Y_RUN),  p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_ATT), p(XS[1],Y_DEF), p(XS[2],Y_CHAS), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_ATT), b(XS[1],Y_ATT), b(XS[2],0),       b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), b(58,0),        bf(XS[3],Y_ATT)]
   },
   {
-    label:"Phase 8 — Pair #3 Swaps",
+    label:"Pair #3 Swaps",
+    cue:"Pair 3 swaps",
     desc:"Blue 3 and Red 3 return and swap cones. Drill continues — next pair up on coach's call.",
     showGoal:false, showArrows:true,
     arrowFn:()=>setArrows(p(XS[2],Y_RUN),p(XS[2],Y_DEF), p(XS[2],Y_CHAS),p(XS[2],Y_ATT)),
     blue: [p(XS[0],Y_DEF), p(XS[1],Y_ATT), p(XS[2],Y_DEF), p(XS[3],Y_ATT)],
     red:  [p(XS[0],Y_ATT), p(XS[1],Y_DEF), p(XS[2],Y_ATT), p(XS[3],Y_DEF)],
-    balls:[b(XS[0],Y_ATT), b(XS[1],Y_ATT), b(XS[2],Y_ATT), b(XS[3],Y_ATT)]
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
+  },
+  {
+    label:"Coach Calls #2",
+    cue:"Coach calls 2",
+    desc:"Coach calls pair #2. Blue 2 drives toward goal — Red 2 chases from the recovery cone, staying touch tight. Pairs 1, 3, 4 hold position.",
+    showGoal:false, showSave:false, showArrows:true,
+    arrowFn:()=>setArrows(p(XS[1],Y_ATT),p(XS[1],Y_RUN), p(XS[1],Y_DEF),p(XS[1],Y_CHAS)),
+    blue: [p(XS[0],Y_DEF), p(XS[1],Y_RUN),  p(XS[2],Y_DEF), p(XS[3],Y_ATT)],
+    red:  [p(XS[0],Y_ATT), p(XS[1],Y_CHAS), p(XS[2],Y_ATT), p(XS[3],Y_DEF)],
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_RUN), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
+  },
+  {
+    label:"Keeper Saves #2",
+    cue:"Keeper saves!",
+    desc:"Red pressure forces Blue 2 into a rushed shot. The goalkeeper reads it and pushes the ball away — no goal.",
+    showGoal:false, showSave:true, showArrows:false,
+    blue: [p(XS[0],Y_DEF), p(XS[1],Y_RUN),  p(XS[2],Y_DEF), p(XS[3],Y_ATT)],
+    red:  [p(XS[0],Y_ATT), p(XS[1],Y_CHAS), p(XS[2],Y_ATT), p(XS[3],Y_DEF)],
+    balls:[bf(XS[0],Y_ATT), b(44,5),        bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
+  },
+  {
+    label:"Pair #2 Swaps",
+    cue:"Pair 2 swaps",
+    desc:"Blue 2 and Red 2 return and swap cones. Red 2 takes the front cone with the ball; Blue 2 drops to the recovery cone.",
+    showGoal:false, showSave:false, showArrows:true,
+    arrowFn:()=>setArrows(p(XS[1],Y_RUN),p(XS[1],Y_DEF), p(XS[1],Y_CHAS),p(XS[1],Y_ATT)),
+    blue: [p(XS[0],Y_DEF), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_ATT)],
+    red:  [p(XS[0],Y_ATT), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_DEF)],
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
+  },
+  {
+    label:"Coach Calls #4",
+    cue:"Coach calls 4",
+    desc:"Coach calls pair #4. Blue 4 drives toward goal — Red 4 chases from the recovery cone. Pairs 1, 2, 3 hold position.",
+    showGoal:false, showSave:false, showArrows:true,
+    arrowFn:()=>setArrows(p(XS[3],Y_ATT),p(XS[3],Y_RUN), p(XS[3],Y_DEF),p(XS[3],Y_CHAS)),
+    blue: [p(XS[0],Y_DEF), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_RUN)],
+    red:  [p(XS[0],Y_ATT), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_CHAS)],
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_RUN)]
+  },
+  {
+    label:"#4 Scores!",
+    cue:"4 finishes",
+    desc:"Blue 4 gets the shot away before the recovery defender arrives. Far corner — goal!",
+    showGoal:true, showSave:false, showArrows:false,
+    blue: [p(XS[0],Y_DEF), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_RUN)],
+    red:  [p(XS[0],Y_ATT), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_CHAS)],
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), b(41,0)]
+  },
+  {
+    label:"Pair #4 Swaps",
+    cue:"Pair 4 swaps",
+    desc:"Blue 4 and Red 4 swap cones. All four pairs have gone — every player has now attacked and recovered once.",
+    showGoal:false, showSave:false, showArrows:true,
+    arrowFn:()=>setArrows(p(XS[3],Y_RUN),p(XS[3],Y_DEF), p(XS[3],Y_CHAS),p(XS[3],Y_ATT)),
+    blue: [p(XS[0],Y_DEF), p(XS[1],Y_DEF), p(XS[2],Y_DEF), p(XS[3],Y_DEF)],
+    red:  [p(XS[0],Y_ATT), p(XS[1],Y_ATT), p(XS[2],Y_ATT), p(XS[3],Y_ATT)],
+    balls:[bf(XS[0],Y_ATT), bf(XS[1],Y_ATT), bf(XS[2],Y_ATT), bf(XS[3],Y_ATT)]
   }
 ];
 
@@ -354,15 +464,15 @@ function createAll(){
 
   // 8 yellow cones: 4 at blue start positions, 4 at red start positions
   const coneCoords = [
-    [XS[0],Y_ATT],[XS[1],Y_ATT],[XS[2],Y_ATT],[XS[3],Y_ATT],
-    [XS[0],Y_DEF],[XS[1],Y_DEF],[XS[2],Y_DEF],[XS[3],Y_DEF]
+    [XS[0],Y_ATT_CONE],[XS[1],Y_ATT_CONE],[XS[2],Y_ATT_CONE],[XS[3],Y_ATT_CONE],
+    [XS[0],Y_DEF_CONE],[XS[1],Y_DEF_CONE],[XS[2],Y_DEF_CONE],[XS[3],Y_DEF_CONE]
   ];
   coneCoords.forEach(([px,py])=>{
     const cone = document.createElement('div');
     cone.className = 'cone';
-    // Centre cone triangle on the same field point as the player
-    cone.style.left = (FL + px/100*FW - 5) + 'px';
-    cone.style.top  = (FT + py/100*FH - 5) + 'px';
+    // Centre the (4×8px) cone triangle on the field point
+    cone.style.left = (FL + px/100*FW - 4) + 'px';
+    cone.style.top  = (FT + py/100*FH - 4) + 'px';
     scene.appendChild(cone);
   });
 }
@@ -391,12 +501,26 @@ function applyPhase(idx){
     els.blue.forEach(el=>{ el.classList.add('pulse'); setTimeout(()=>el.classList.remove('pulse'),1800); });
   }
 
+  document.getElementById('saveFlash').classList.toggle('show', !!ph.showSave);
+  document.getElementById('saveText').classList.toggle('show',  !!ph.showSave);
+  if(ph.showSave){
+    els.gk.classList.add('pulse');
+    setTimeout(()=>els.gk.classList.remove('pulse'),1800);
+  }
+
   const svgEl = document.getElementById('svgArrows');
   svgEl.classList.toggle('show', ph.showArrows);
   if(ph.showArrows && ph.arrowFn){ ph.arrowFn(); } else { clearArrows(); }
 
   document.getElementById('phaseLabel').textContent = ph.label;
   document.getElementById('desc').textContent = ph.desc;
+
+  // Flashing coach cue on the field
+  const cue = document.getElementById('fieldCue');
+  cue.textContent = ph.cue || '';
+  cue.classList.remove('flash');
+  void cue.offsetWidth;              // restart the animation
+  if(ph.cue) cue.classList.add('flash');
 
   document.querySelectorAll('.step-dot').forEach((d,i)=>{
     d.classList.toggle('active', i===idx);
